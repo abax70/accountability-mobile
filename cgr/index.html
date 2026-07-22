@@ -207,30 +207,36 @@
   const shardCache = {};
   const LEVEL_NOUN = { state: "State", region: "Region", lea: "District", school: "School" };
 
-  // Plain-language subgroup glosses for the narrative sentence
-  // ("Of the N <gloss> who entered 9th grade in …"). Editorial wording —
-  // Andy reviews before any public release (DESIGN_NOTES.md rule 1).
+  // Subgroup glosses for the narrative sentence ("Of the N <gloss> who
+  // entered 9th grade in …"). Wording reviewed by Andy 2026-07-22: official
+  // accountability-team terms (lowercased for mid-sentence use; proper nouns
+  // keep caps), with "students" appended where the term is an adjective.
+  // Deliberate bends from the official labels, per Andy:
+  //   ALL     official "All Students" — plain "students" (sentence grammar)
+  //   MULT    reordered to "students of two or more races" (grammar)
+  //   NOT_SWD official "Not Students with Disabilities" — unusable
+  //           mid-sentence, bent to "students without disabilities"
   const SG_GLOSS = {
     ALL: "students",
     FEM: "female students",
     MALE: "male students",
-    AMIN: "American Indian or Alaska Native students",
+    AMIN: "American Indian students",
     ASIA: "Asian students",
     BLCK: "Black students",
-    HISP: "Hispanic/Latino students",
+    HISP: "Hispanic students",
     MULT: "students of two or more races",
     WHTE: "White students",
     EDS: "economically disadvantaged students",
-    NOT_EDS: "non-economically disadvantaged students",
-    ELS: "English learner students",
-    NOT_ELS: "non-English learner students",
+    NOT_EDS: "not economically disadvantaged students",
+    ELS: "English learners",
+    NOT_ELS: "not English learners",
     SWD: "students with disabilities",
     NOT_SWD: "students without disabilities",
-    HMS: "students experiencing homelessness",
-    FCS: "students in foster care",
+    HMS: "homeless students",
+    FCS: "foster care students",
     MIG: "migrant students",
-    MIL: "military-connected students",
-    AIG: "academically gifted students",
+    MIL: "military connected students",
+    AIG: "academically or intellectually gifted students",
   };
 
   // ---------- data ----------
