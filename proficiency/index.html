@@ -1,0 +1,747 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NC Test Proficiency — Quick Lookup</title>
+<link rel="icon" type="image/png" href="assets/NCDPI-square-blue.png">
+<link rel="apple-touch-icon" href="assets/NCDPI-square-blue.png">
+<!--
+  PROTOTYPE — mobile-dashboard app #2 (Proficiency). Single-page BAN lookup
+  over per-entity JSON shards written by Proficiency/_Scripts/
+  write_mobile_shards.py. No framework, no build step, no external requests.
+  CGR (../index.html) is the family's reference implementation; this app
+  inherits every rule in ../DESIGN_NOTES.md.
+
+  Differences from CGR, by design:
+  - Two extra controls: test (30 subject-by-grade combinations, grouped
+    Composite / ELA / Math / Science) and measure (GLP = Level 3+,
+    CCR = Level 4+) replacing CGR's cohort-type toggle.
+  - Comparisons (prior-year, vs-state, vs-all-students) are computed HERE
+    from the shard's Pct values — the stage-1 parquets carry no precomputed
+    deltas. Masked years (detected from '<'/'>' in the verbatim label,
+    never from pct) are excluded from every comparison.
+  - The state shard (NC-SEA) is always fetched at boot: it is both the
+    default entity and the subgroup-matched vs-state reference.
+
+  Style: NCDPI data-viz style guide + DESIGN_NOTES.md. Valence color ONLY
+  on comparison cues (teal #077890 favorable, rust #B33A12 unfavorable);
+  the big number stays near-black ink (rule 4).
+-->
+<style>
+  :root {
+    --dpi-blue: #003A70;
+    --teal: #077890;      /* increase (good) */
+    --rust: #B33A12;      /* decrease (bad) */
+    --ink: #111417;
+    --grey: #525A60;
+    --line: #d9dde1;
+    --bg: #ffffff;
+    --chip-bg: #eef1f4;
+  }
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body {
+    margin: 0; background: var(--bg); color: var(--ink);
+    font-family: Arial, Helvetica, sans-serif; line-height: 1.35;
+  }
+  main { max-width: 30rem; margin: 0 auto; padding: 1rem 1rem 3rem; }
+  .backlink {
+    display: inline-block; font-size: 0.8rem; color: var(--dpi-blue);
+    text-decoration: none; margin-bottom: 0.4rem;
+  }
+  .backlink:hover, .backlink:focus-visible { text-decoration: underline; }
+  header .logo { display: block; max-width: 200px; height: auto; margin: 0.25rem 0 0.6rem; }
+  header h1 {
+    color: var(--dpi-blue); font-size: 1.25rem; font-weight: bold;
+    margin: 0.25rem 0 0;
+  }
+  header p.sub { color: var(--grey); font-size: 0.85rem; margin: 0.15rem 0 1rem; }
+  .proto {
+    display: inline-block; background: var(--chip-bg); color: var(--grey);
+    font-size: 0.7rem; letter-spacing: 0.04em; padding: 0.15rem 0.5rem;
+    border-radius: 0.75rem; text-transform: uppercase;
+  }
+
+  /* ---- controls ---- */
+  fieldset { border: 0; margin: 0 0 0.9rem; padding: 0; }
+  label, legend { display: block; font-size: 0.8rem; color: var(--grey); margin-bottom: 0.3rem; }
+  .seg { display: flex; gap: 0.4rem; flex-wrap: wrap; }
+  .seg button {
+    flex: 1 1 auto; font: inherit; font-size: 0.9rem; padding: 0.55rem 0.6rem;
+    border: 1px solid var(--line); background: #fff; color: var(--ink);
+    border-radius: 0.5rem; cursor: pointer; min-height: 44px;
+  }
+  .seg button[aria-pressed="true"] {
+    background: var(--dpi-blue); border-color: var(--dpi-blue); color: #fff; font-weight: bold;
+  }
+  select, input[type="search"] {
+    width: 100%; font: inherit; font-size: 1rem; padding: 0.6rem 0.7rem;
+    border: 1px solid var(--line); border-radius: 0.5rem; background: #fff;
+    color: var(--ink); min-height: 44px;
+  }
+  .combo { position: relative; }
+  .combo ul {
+    list-style: none; margin: 0.2rem 0 0; padding: 0; position: absolute;
+    left: 0; right: 0; z-index: 5; background: #fff; border: 1px solid var(--line);
+    border-radius: 0.5rem; max-height: 16rem; overflow-y: auto;
+    box-shadow: 0 4px 14px rgba(0,0,0,0.12);
+  }
+  .combo li { padding: 0.55rem 0.7rem; cursor: pointer; }
+  .combo li[aria-selected="true"], .combo li:hover { background: var(--chip-bg); }
+  .combo li .ctx { display: block; font-size: 0.75rem; color: var(--grey); }
+  .combo[hidden], .combo ul[hidden] { display: none; }
+
+  /* ---- BAN ---- */
+  .ban { border-top: 2px solid var(--dpi-blue); margin-top: 1.4rem; padding-top: 1rem; }
+  .ban .label { font-size: 0.85rem; color: var(--grey); margin: 0 0 0.1rem; }
+  .ban .entity { font-size: 1.05rem; font-weight: bold; color: var(--ink); margin: 0 0 0.6rem; }
+  .ban .entity .ctx { font-weight: normal; color: var(--grey); font-size: 0.85rem; }
+  .ban .value {
+    font-size: 4.5rem; font-weight: bold; letter-spacing: -0.02em;
+    margin: 0; line-height: 1;
+  }
+  .ban .value .unit { font-size: 2rem; font-weight: normal; color: var(--grey); }
+  .cue { font-size: 0.95rem; margin: 0.5rem 0 0; color: var(--ink); }
+  .cue .up   { color: var(--teal); font-weight: bold; }
+  .cue .down { color: var(--rust); font-weight: bold; }
+  .cue .flat { color: var(--grey); font-weight: bold; }
+  .narrative { font-size: 0.9rem; color: var(--ink); margin: 0.9rem 0 0; }
+  .spark { margin: 1rem 0 0; }
+  .spark svg { width: 100%; height: 56px; display: block; }
+  .spark .cap { font-size: 0.75rem; color: var(--grey); margin-top: 0.15rem; }
+
+  /* ---- years table ---- */
+  details { margin-top: 1.25rem; }
+  summary { font-size: 0.9rem; color: var(--dpi-blue); cursor: pointer; padding: 0.4rem 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 0.9rem; margin-top: 0.4rem; }
+  caption { text-align: left; font-size: 0.8rem; color: var(--grey); padding-bottom: 0.3rem; }
+  th, td { text-align: right; padding: 0.35rem 0.5rem; border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums; }
+  th:first-child, td:first-child { text-align: left; }
+  th { color: var(--grey); font-weight: normal; font-size: 0.8rem; }
+
+  footer { margin-top: 2rem; font-size: 0.75rem; color: var(--grey); border-top: 1px solid var(--line); padding-top: 0.6rem; }
+  .note { font-size: 0.85rem; color: var(--grey); margin-top: 1rem; }
+  :focus-visible { outline: 3px solid var(--dpi-blue); outline-offset: 2px; }
+  @media (prefers-reduced-motion: no-preference) {
+    .combo ul { scroll-behavior: smooth; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <a class="backlink" href="../">‹ All dashboards</a>
+    <a href="../" aria-label="NCDPI accountability dashboards home">
+      <img class="logo" src="assets/NCDPI-Horizontal-Blue.svg"
+           alt="North Carolina Department of Public Instruction" width="200" height="41">
+    </a>
+    <span class="proto">Prototype — not an official NCDPI site</span>
+    <h1>Test Proficiency</h1>
+    <p class="sub">North Carolina quick lookup</p>
+  </header>
+
+  <fieldset>
+    <legend>Level</legend>
+    <div class="seg" id="levelSeg" role="group" aria-label="Level of aggregation">
+      <button type="button" data-level="state"  aria-pressed="true">State</button>
+      <button type="button" data-level="region" aria-pressed="false">Region</button>
+      <button type="button" data-level="lea"    aria-pressed="false">District</button>
+      <button type="button" data-level="school" aria-pressed="false">School</button>
+    </div>
+  </fieldset>
+
+  <fieldset id="entityWrap" hidden>
+    <label for="entitySearch" id="entityLabel">Find a district</label>
+    <div class="combo" id="combo">
+      <input type="search" id="entitySearch" autocomplete="off"
+             role="combobox" aria-expanded="false" aria-controls="comboList"
+             placeholder="Type a name…">
+      <ul id="comboList" role="listbox" hidden></ul>
+    </div>
+  </fieldset>
+
+  <fieldset>
+    <label for="subjectSel">Test</label>
+    <select id="subjectSel"></select>
+  </fieldset>
+
+  <fieldset>
+    <label for="subgroupSel">Student group</label>
+    <select id="subgroupSel"></select>
+  </fieldset>
+
+  <fieldset>
+    <legend>Proficiency standard</legend>
+    <div class="seg" id="measureSeg" role="group" aria-label="Proficiency standard">
+      <button type="button" data-measure="GLP" aria-pressed="true">Grade level (Level 3+)</button>
+      <button type="button" data-measure="CCR" aria-pressed="false">College &amp; career ready (Level 4+)</button>
+    </div>
+  </fieldset>
+
+  <fieldset>
+    <label for="yearSel">School year</label>
+    <select id="yearSel"></select>
+  </fieldset>
+
+  <section class="ban" id="ban" aria-live="polite" hidden>
+    <p class="label" id="banLabel"></p>
+    <p class="entity" id="banEntity"></p>
+    <p class="value" id="banValue"></p>
+    <p class="cue" id="banCue"></p>
+    <p class="cue" id="banVsState"></p>
+    <p class="cue" id="banVsAll"></p>
+    <div class="spark" id="spark" aria-hidden="true"></div>
+    <p class="narrative" id="banNarrative"></p>
+    <details id="tableWrap">
+      <summary>All years (table)</summary>
+      <div id="yearsTable"></div>
+    </details>
+  </section>
+  <p class="note" id="msg">Loading data…</p>
+
+  <footer id="stamp"></footer>
+</main>
+
+<script>
+"use strict";
+(function () {
+  const $ = (id) => document.getElementById(id);
+  const state = {
+    index: null,          // entities.json
+    shard: null,          // current entity shard
+    level: "state",
+    code: "NC-SEA",
+    subject: "All Grades",
+    subgroup: "ALL",
+    measure: "GLP",       // GLP = Level 3+, CCR = Level 4+
+    year: null,           // set after index loads
+  };
+  const shardCache = {};
+  const LEVEL_NOUN = { state: "State", region: "Region", lea: "District", school: "School" };
+
+  // School year 2025 -> "2024–25" (Year in the data is the spring year).
+  function yrLbl(y) { return (y - 1) + "–" + String(y).slice(2); }
+
+  // Measure wording — BAN label / toggle / narrative / table header.
+  const MEASURE = {
+    GLP: { label: "grade level proficient (Level 3+)",
+           narr: "scored grade level proficient (Level 3 or above)",
+           narrMasked: "scored grade level proficient",
+           th: "At Level 3+" },
+    CCR: { label: "college and career ready (Level 4+)",
+           narr: "scored college and career ready (Level 4 or above)",
+           narrMasked: "scored college and career ready",
+           th: "At Level 4+" },
+  };
+
+  // Subgroup glosses for the narrative sentence ("Of the N <gloss> tested
+  // in …"). Wording rule per DESIGN_NOTES.md: official accountability-team
+  // terms, lowercased mid-sentence (proper nouns keep caps), "students"
+  // appended to adjective forms. Codes shared with CGR reuse the wordings
+  // Andy approved 2026-07-22 (note: Proficiency codes use spaces, "NOT EDS",
+  // where CGR used underscores).
+  // NEEDS ANDY'S EDITORIAL PASS before anything field-facing:
+  //   - the five new NOT-groups (NOT AIG / FCS / HMS / MIG / MIL)
+  //   - PACI
+  //   - all 16 sex-by-race intersections (composed "<sex> <race> students")
+  const SG_GLOSS = {
+    "ALL": "students",
+    "FEM": "female students",
+    "MALE": "male students",
+    "AMIN": "American Indian students",
+    "ASIA": "Asian students",
+    "BLCK": "Black students",
+    "HISP": "Hispanic students",
+    "MULT": "students of two or more races",
+    "PACI": "Native Hawaiian or other Pacific Islander students",
+    "WHTE": "White students",
+    "EDS": "economically disadvantaged students",
+    "NOT EDS": "not economically disadvantaged students",
+    "ELS": "English learners",
+    "NOT ELS": "not English learners",
+    "SWD": "students with disabilities",
+    "NOT SWD": "students without disabilities",
+    "HMS": "homeless students",
+    "NOT HMS": "students who are not homeless",
+    "FCS": "foster care students",
+    "NOT FCS": "students not in foster care",
+    "MIG": "migrant students",
+    "NOT MIG": "students who are not migrants",
+    "MIL": "military connected students",
+    "NOT MIL": "students who are not military connected",
+    "AIG": "academically or intellectually gifted students",
+    "NOT AIG": "students not identified as academically or intellectually gifted",
+    "FEM AMIN": "female American Indian students",
+    "FEM ASIA": "female Asian students",
+    "FEM BLCK": "female Black students",
+    "FEM HISP": "female Hispanic students",
+    "FEM MULT": "female students of two or more races",
+    "FEM PACI": "female Native Hawaiian or other Pacific Islander students",
+    "FEM WHTE": "female White students",
+    "MALE AMIN": "male American Indian students",
+    "MALE ASIA": "male Asian students",
+    "MALE BLCK": "male Black students",
+    "MALE HISP": "male Hispanic students",
+    "MALE MULT": "male students of two or more races",
+    "MALE PACI": "male Native Hawaiian or other Pacific Islander students",
+    "MALE WHTE": "male White students",
+  };
+
+  // Test phrases for the narrative: "Of the N <gloss> tested in <phrase>
+  // in 2024–25, …". One entry per SubjXGd code; the picker itself shows
+  // the official SubjXGdDesc from the data. Editorial — same review rule
+  // as the glosses.
+  const SUBJ_PHRASE = {
+    "All Grades": "all subjects and grades",
+    "EOG G3-8": "all end-of-grade subjects (grades 3–8)",
+    "EOG G3": "all end-of-grade subjects (grade 3)",
+    "EOG G4": "all end-of-grade subjects (grade 4)",
+    "EOG G5": "all end-of-grade subjects (grade 5)",
+    "EOG G6": "all end-of-grade subjects (grade 6)",
+    "EOG G7": "all end-of-grade subjects (grade 7)",
+    "EOG G8": "all end-of-grade subjects (grade 8)",
+    "EOC G9-12": "all end-of-course subjects",
+    "RD G3-8": "reading (grades 3–8)",
+    "RD G3": "reading (grade 3)",
+    "RD G4": "reading (grade 4)",
+    "RD G5": "reading (grade 5)",
+    "RD G6": "reading (grade 6)",
+    "RD G7": "reading (grade 7)",
+    "RD G8": "reading (grade 8)",
+    "E2 G9-12": "English II",
+    "MA G3-8": "mathematics (grades 3–8)",
+    "MA G3": "mathematics (grade 3)",
+    "MA G4": "mathematics (grade 4)",
+    "MA G5": "mathematics (grade 5)",
+    "MA G6": "mathematics (grade 6)",
+    "MA G7": "mathematics (grade 7)",
+    "MA G8": "mathematics (grade 8)",
+    "M1 G9-12": "NC Math 1",
+    "M3 G9-12": "NC Math 3",
+    "SC G5,8": "science (grades 5 and 8)",
+    "SC G5": "science (grade 5)",
+    "SC G8": "science (grade 8)",
+    "BI G9-12": "Biology",
+  };
+
+  // ---------- data ----------
+  async function fetchJSON(path) {
+    const r = await fetch(path);
+    if (!r.ok) throw new Error(path + " -> " + r.status);
+    return r.json();
+  }
+
+  async function loadShard(code) {
+    if (!shardCache[code]) {
+      const shard = await fetchJSON("data/" + code + ".json");
+      indexShard(shard);
+      shardCache[code] = shard;
+    }
+    return shardCache[code];
+  }
+
+  // Shard series arrays -> Map("subjCode|sgCode|measure" -> rows[{y,pct,
+  // lbl,num,den}]). Masking is detected from the verbatim label ONLY —
+  // pct carries the 3 / 97 plotting stand-ins on masked rows.
+  function indexShard(shard) {
+    const subj = state.index.subjects, sgs = state.index.subgroups,
+          meas = state.index.measures;
+    shard.map = new Map();
+    for (const s of shard.series) {
+      const key = subj[s[0]].code + "|" + sgs[s[1]].code + "|" + meas[s[2]];
+      const rows = s[3].map((dy, i) => ({
+        y: shard.y0 + dy,
+        pct: s[4][i],
+        lbl: s[5][i],
+        num: s[6][i],
+        den: s[7][i],
+      }));
+      rows.sort((a, b) => a.y - b.y);
+      shard.map.set(key, rows);
+    }
+  }
+
+  const masked = (r) => /^[<>]/.test(r.lbl);
+
+  function seriesFor(shard, subject, sg, measure) {
+    if (!shard || !shard.map) return [];
+    return shard.map.get(subject + "|" + sg + "|" + measure) || [];
+  }
+  function rowFor(shard, subject, sg, measure, year) {
+    return seriesFor(shard, subject, sg, measure).find((r) => r.y === year) || null;
+  }
+  // A comparison exists only when both sides are real (present + unmasked).
+  function diff(row, ref) {
+    if (!row || !ref || masked(row) || masked(ref)) return null;
+    return Math.round((row.pct - ref.pct) * 10) / 10;
+  }
+
+  // ---------- URL hash (shareable lookups) ----------
+  function writeHash() {
+    const h = new URLSearchParams({
+      c: state.code, j: state.subject, s: state.subgroup,
+      m: state.measure, y: state.year,
+    });
+    history.replaceState(null, "", "#" + h.toString());
+  }
+  function readHash() {
+    if (!location.hash) return;
+    const h = new URLSearchParams(location.hash.slice(1));
+    if (h.get("c")) state.code = h.get("c");
+    if (h.get("j")) state.subject = h.get("j");
+    if (h.get("s")) state.subgroup = h.get("s");
+    if (h.get("m")) state.measure = h.get("m");
+    if (h.get("y")) state.year = +h.get("y");
+  }
+
+  // ---------- rendering ----------
+  const fmt = new Intl.NumberFormat("en-US");
+  function pts(v) { return Math.abs(v).toFixed(1).replace(/\.0$/, "") + (Math.abs(v) === 1 ? " point" : " points"); }
+
+  // Comparison-cue anatomy (DESIGN_NOTES.md rule 2): arrow + bold valence-
+  // colored lead, plain tail. Shared by vs-state and vs-all-students cues.
+  function cmpCue(d, tail) {
+    if (d === 0) return '<span class="flat">◆ same as</span> ' + tail;
+    return d > 0
+      ? '<span class="up">▲ ' + pts(d) + " above</span> " + tail
+      : '<span class="down">▼ ' + pts(d) + " below</span> " + tail;
+  }
+
+  // Narrative sentence (DESIGN_NOTES.md rule 1). Masked rows carry a null
+  // numerator in the shards (the writer strips it so a suppressed rate
+  // can't be reconstructed) — the sentence speaks in rate terms and says
+  // the count is suppressed.
+  function narrative(row) {
+    const gloss = SG_GLOSS[state.subgroup] ||
+      (sgDesc(state.subgroup).toLowerCase() + " students");
+    const phrase = SUBJ_PHRASE[state.subject] || state.subject;
+    const m = MEASURE[state.measure];
+    const opener = "Of the " + fmt.format(row.den) + " " + gloss +
+      " tested in " + phrase + " in " + yrLbl(row.y) + ", ";
+    if (masked(row)) {
+      return esc(opener + (row.lbl[0] === ">" ? "more than " : "fewer than ") +
+        row.lbl.slice(1) + "% " + m.narrMasked +
+        " (exact count suppressed to protect student privacy).");
+    }
+    if (row.num !== null) {
+      return esc(opener + fmt.format(row.num) + " " + m.narr + ".");
+    }
+    return esc(opener + "the number " + m.narrMasked +
+      " is suppressed to protect student privacy.");
+  }
+
+  function sgDesc(code) {
+    const g = state.index.subgroups.find((g) => g.code === code);
+    return g ? g.desc : code;
+  }
+
+  function sparkline(series, year) {
+    if (series.length < 2) {
+      $("spark").innerHTML = series.length === 1
+        ? '<p class="cap">Only one year reported — no trend to plot</p>' : "";
+      return;
+    }
+    // Masked years plot at their boundary stand-ins (3 / 97) — the
+    // big-dashboard convention — but draw as OPEN dots so a run of
+    // suppressed years can't be misread as a measured trend (rule 7).
+    const w = 320, h = 48, pad = 6;
+    const ys = series.map((r) => r.pct);
+    const min = Math.min(...ys), max = Math.max(...ys);
+    const span = (max - min) || 1;
+    const x = (i) => pad + (i * (w - 2 * pad)) / (series.length - 1);
+    const y = (v) => h - pad - ((v - min) * (h - 2 * pad)) / span;
+    const path = series.map((r, i) => (i ? "L" : "M") + x(i).toFixed(1) + "," + y(r.pct).toFixed(1)).join(" ");
+    const open = series.map((r, i) => masked(r) && r.y !== year
+      ? '<circle cx="' + x(i).toFixed(1) + '" cy="' + y(r.pct).toFixed(1) +
+        '" r="3" fill="#fff" stroke="#9aa4ac" stroke-width="1.5"/>'
+      : "").join("");
+    const ci = series.findIndex((r) => r.y === year);
+    const dot = ci >= 0
+      ? '<circle cx="' + x(ci).toFixed(1) + '" cy="' + y(series[ci].pct).toFixed(1) + '" r="4" ' +
+        (masked(series[ci]) ? 'fill="#fff" stroke="#003A70" stroke-width="2"' : 'fill="#003A70"') + "/>"
+      : "";
+    const capNote = series.some(masked) ? " · open dots are suppressed rates" : "";
+    $("spark").innerHTML =
+      '<svg viewBox="0 0 ' + w + " " + h + '" preserveAspectRatio="none" role="img" aria-hidden="true">' +
+      '<path d="' + path + '" fill="none" stroke="#9aa4ac" stroke-width="2" stroke-linecap="round"/>' +
+      open + dot + "</svg>" +
+      '<p class="cap">' + yrLbl(series[0].y) + " to " + yrLbl(series[series.length - 1].y) +
+      " trend, selected year marked" + capNote + "</p>";
+  }
+
+  function yearsTable(series) {
+    const m = MEASURE[state.measure];
+    let html = "<table><caption>" + esc(sgDesc(state.subgroup)) + " — " +
+      esc(m.label) + " by year</caption><thead><tr>" +
+      '<th scope="col">Year</th><th scope="col">Rate (%)</th>' +
+      '<th scope="col">Vs prior year</th><th scope="col">' + m.th + "</th></tr></thead><tbody>";
+    const desc = [...series].sort((a, b) => b.y - a.y);
+    for (const r of desc) {
+      // Rates to the tenth (rule 5 — the tenths are real, from Pct); masked
+      // labels print verbatim, never the numeric stand-in.
+      const prior = series.find((p) => p.y === r.y - 1);
+      const d = diff(r, prior);
+      const rate = masked(r) ? esc(r.lbl) : r.pct.toFixed(1);
+      html += "<tr><td>" + yrLbl(r.y) + "</td><td>" + rate + "</td><td>" +
+        (d === null ? "–" : (d > 0 ? "+" : "") + d.toFixed(1)) + "</td><td>" +
+        (r.num === null ? "*" : fmt.format(r.num)) + "</td></tr>";
+    }
+    $("yearsTable").innerHTML = html + "</tbody></table>";
+  }
+
+  function esc(s) {
+    return String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  }
+
+  function render() {
+    const series = seriesFor(state.shard, state.subject, state.subgroup, state.measure);
+    const row = series.find((r) => r.y === state.year) || null;
+    $("msg").textContent = "";
+    $("ban").hidden = false;
+
+    const noun = LEVEL_NOUN[state.shard.level];
+    const ctx = [state.shard.lea, state.shard.r && state.shard.r + " region"]
+      .filter(Boolean).join(" · ");
+    $("banEntity").innerHTML = esc(state.shard.name) +
+      (ctx ? ' <span class="ctx">' + esc(ctx) + "</span>" : "");
+    const subjMeta = state.index.subjects.find((s) => s.code === state.subject);
+    $("banLabel").textContent = sgDesc(state.subgroup) + " · " +
+      (subjMeta ? subjMeta.desc : state.subject) + " · " +
+      MEASURE[state.measure].label + " · " + yrLbl(state.year);
+
+    if (!row) {
+      $("banValue").innerHTML = "–";
+      $("banCue").textContent = "No reported value for this selection (not tested here, or small groups are suppressed for privacy).";
+      $("banVsState").textContent = "";
+      $("banVsAll").textContent = "";
+      $("banNarrative").textContent = "";
+      $("spark").innerHTML = "";
+      $("tableWrap").hidden = series.length === 0;
+      if (series.length) yearsTable(series);
+      writeHash();
+      return;
+    }
+    $("tableWrap").hidden = false;
+
+    // BAN shows the verbatim label — the same whole-percent (or mask) the
+    // big dashboard prints. The tenths live in the table and comparisons.
+    $("banValue").innerHTML = esc(row.lbl) + '<span class="unit">%</span>';
+
+    // change cue — valence color appears only on comparison cues
+    const prior = series.find((p) => p.y === state.year - 1);
+    const dpy = diff(row, prior);
+    if (dpy === null) {
+      $("banCue").textContent = "No prior-year comparison available.";
+    } else if (dpy > 0) {
+      $("banCue").innerHTML = '<span class="up">▲ up ' + pts(dpy) + "</span> from " + yrLbl(state.year - 1);
+    } else if (dpy < 0) {
+      $("banCue").innerHTML = '<span class="down">▼ down ' + pts(dpy) + "</span> from " + yrLbl(state.year - 1);
+    } else {
+      $("banCue").innerHTML = '<span class="flat">◆ unchanged</span> from ' + yrLbl(state.year - 1);
+    }
+
+    // vs-state and vs-all-students share the cue anatomy; both are
+    // subgroup-matched and the wording says so (rule 3)
+    const grpNote = state.subgroup !== "ALL" ? " for this student group" : "";
+    const stateRow = state.shard.level !== "state"
+      ? rowFor(shardCache["NC-SEA"], state.subject, state.subgroup, state.measure, state.year)
+      : null;
+    const dst = diff(row, stateRow);
+    $("banVsState").innerHTML = dst !== null ? cmpCue(dst, "the state rate" + grpNote) : "";
+
+    const allRow = state.subgroup !== "ALL"
+      ? rowFor(state.shard, state.subject, "ALL", state.measure, state.year)
+      : null;
+    const dall = diff(row, allRow);
+    $("banVsAll").innerHTML = dall !== null
+      ? cmpCue(dall, "all students in this " + noun.toLowerCase())
+      : "";
+
+    $("banNarrative").innerHTML = narrative(row);
+
+    sparkline(series, state.year);
+    yearsTable(series);
+    writeHash();
+  }
+
+  // ---------- controls ----------
+  function populateStatic() {
+    // Test picker: grouped by the data's SubjectType, order as shipped in
+    // entities.json (composites first, then ELA / Math / Science).
+    const groups = new Map();
+    for (const s of state.index.subjects) {
+      if (!groups.has(s.type)) groups.set(s.type, []);
+      groups.get(s.type).push(s);
+    }
+    const TYPE_LABEL = { Composite: "Composites", ELA: "English Language Arts", Math: "Mathematics", Science: "Science" };
+    $("subjectSel").innerHTML = [...groups.entries()].map(([type, subs]) =>
+      '<optgroup label="' + esc(TYPE_LABEL[type] || type) + '">' +
+      subs.map((s) => '<option value="' + esc(s.code) + '">' + esc(s.desc) + "</option>").join("") +
+      "</optgroup>").join("");
+    $("subjectSel").value = state.subject;
+
+    const sgSel = $("subgroupSel");
+    sgSel.innerHTML = state.index.subgroups
+      .map((g) => '<option value="' + esc(g.code) + '">' + esc(g.desc) + "</option>").join("");
+    sgSel.value = state.subgroup;
+
+    $("stamp").textContent =
+      "Data through " + yrLbl(state.index.dataThrough) +
+      " · source data as of " + state.index.dataAsOf +
+      " · Prototype build " + state.index.generated.slice(0, 10) +
+      " · Rates come from the same pipeline that feeds the NCDPI Tableau dashboards.";
+  }
+
+  function populateYears() {
+    // Years the current entity reports for the selected test+group+measure;
+    // falls back to any year in the shard so the picker is never empty.
+    let years = [...new Set(seriesFor(state.shard, state.subject, state.subgroup, state.measure).map((r) => r.y))];
+    if (!years.length) {
+      years = [...new Set([...state.shard.map.values()].flat().map((r) => r.y))];
+    }
+    years.sort((a, b) => b - a);
+    if (!years.includes(state.year)) state.year = years[0];
+    $("yearSel").innerHTML = years.map((y) => '<option value="' + y + '">' + yrLbl(y) + "</option>").join("");
+    $("yearSel").value = state.year;
+  }
+
+  function setLevel(level, keepEntity) {
+    state.level = level;
+    for (const b of $("levelSeg").querySelectorAll("button"))
+      b.setAttribute("aria-pressed", String(b.dataset.level === level));
+    const wrap = $("entityWrap");
+    if (level === "state") {
+      wrap.hidden = true;
+      if (!keepEntity) selectEntity("NC-SEA");
+    } else {
+      wrap.hidden = false;
+      $("entityLabel").textContent = "Find a " + LEVEL_NOUN[level].toLowerCase();
+      if (!keepEntity) {
+        $("entitySearch").value = "";
+        $("ban").hidden = true;
+        $("msg").textContent = "Choose a " + LEVEL_NOUN[level].toLowerCase() + " above.";
+        closeList();
+        $("entitySearch").focus();
+      }
+    }
+  }
+
+  async function selectEntity(code) {
+    state.code = code;
+    $("msg").textContent = "Loading…";
+    try {
+      state.shard = await loadShard(code);
+    } catch (e) {
+      $("msg").textContent = "Could not load data for this selection. (" + e.message + ")";
+      return;
+    }
+    populateYears();
+    render();
+  }
+
+  // searchable combobox for region/LEA/school
+  function matches(q) {
+    q = q.trim().toLowerCase();
+    const pool = state.index.entities.filter((e) => e.l === state.level);
+    if (!q) return pool.slice(0, 30);
+    return pool.filter((e) =>
+      e.n.toLowerCase().includes(q) ||
+      (e.lea || "").toLowerCase().includes(q) ||
+      e.c.toLowerCase().startsWith(q)).slice(0, 30);
+  }
+  function openList(items) {
+    const ul = $("comboList");
+    ul.innerHTML = items.map((e, i) =>
+      '<li role="option" id="opt' + i + '" data-code="' + esc(e.c) + '" aria-selected="false">' +
+      esc(e.n) + '<span class="ctx">' +
+      esc([e.lea, e.r ? e.r + " region" : ""].filter(Boolean).join(" · ") || LEVEL_NOUN[e.l]) +
+      "</span></li>").join("");
+    ul.hidden = items.length === 0;
+    $("entitySearch").setAttribute("aria-expanded", String(!ul.hidden));
+  }
+  function closeList() {
+    $("comboList").hidden = true;
+    $("entitySearch").setAttribute("aria-expanded", "false");
+  }
+
+  function wire() {
+    $("levelSeg").addEventListener("click", (ev) => {
+      const b = ev.target.closest("button"); if (!b) return;
+      setLevel(b.dataset.level, false);
+    });
+    $("measureSeg").addEventListener("click", (ev) => {
+      const b = ev.target.closest("button"); if (!b) return;
+      state.measure = b.dataset.measure;
+      for (const x of $("measureSeg").querySelectorAll("button"))
+        x.setAttribute("aria-pressed", String(x === b));
+      populateYears();
+      render();
+    });
+    $("subjectSel").addEventListener("change", (ev) => {
+      state.subject = ev.target.value;
+      populateYears();
+      render();
+    });
+    $("subgroupSel").addEventListener("change", (ev) => {
+      state.subgroup = ev.target.value;
+      populateYears();
+      render();
+    });
+    $("yearSel").addEventListener("change", (ev) => { state.year = +ev.target.value; render(); });
+
+    const inp = $("entitySearch");
+    inp.addEventListener("input", () => openList(matches(inp.value)));
+    inp.addEventListener("focus", () => openList(matches(inp.value)));
+    inp.addEventListener("keydown", (ev) => { if (ev.key === "Escape") closeList(); });
+    $("comboList").addEventListener("click", (ev) => {
+      const li = ev.target.closest("li"); if (!li) return;
+      const ent = state.index.entities.find((e) => e.c === li.dataset.code);
+      inp.value = ent ? ent.n : "";
+      closeList();
+      selectEntity(li.dataset.code);
+    });
+    document.addEventListener("click", (ev) => {
+      if (!ev.target.closest(".combo")) closeList();
+    });
+  }
+
+  // ---------- boot ----------
+  (async function boot() {
+    try {
+      state.index = await fetchJSON("data/entities.json");
+    } catch (e) {
+      $("msg").textContent =
+        "Data files not found. Run Proficiency/_Scripts/write_mobile_shards.py, and serve this folder over http (not file://). (" + e.message + ")";
+      return;
+    }
+    readHash();
+    const ent = state.index.entities.find((e) => e.c === state.code) ||
+                state.index.entities.find((e) => e.c === "NC-SEA");
+    state.code = ent.c;
+    wire();
+    // State shard always loads: default entity + vs-state reference.
+    await loadShard("NC-SEA");
+    try {
+      state.shard = await loadShard(state.code);
+    } catch (e) {
+      state.code = "NC-SEA";
+      state.shard = shardCache["NC-SEA"];
+    }
+    setLevel(ent.l, true);
+    if (ent.l !== "state") $("entitySearch").value = ent.n;
+    populateStatic();
+    if (!SG_GLOSS[state.subgroup] &&
+        !state.index.subgroups.some((g) => g.code === state.subgroup)) state.subgroup = "ALL";
+    if (!state.index.subjects.some((s) => s.code === state.subject)) state.subject = "All Grades";
+    $("subjectSel").value = state.subject;
+    $("subgroupSel").value = state.subgroup;
+    for (const b of $("measureSeg").querySelectorAll("button"))
+      b.setAttribute("aria-pressed", String(b.dataset.measure === state.measure));
+    populateYears();
+    render();
+  })();
+})();
+</script>
+</body>
+</html>
